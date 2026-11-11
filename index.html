@@ -1069,7 +1069,11 @@ const thresholdOf = code => (S.thresholds && S.thresholds[code] != null) ? S.thr
 // held    = non-cancelled sessions that have ended, today's included
 // attended= held minus the hours marked absent
 // total   = every non-cancelled session, past and future
-// budget  = attended + future - threshold x total, floored at zero
+// budget  = attended + future - threshold x total, kept signed for the
+//           shortfall and reachability checks
+// leave   = budget floored at zero and capped at future: you cannot skip more
+//           hours than are left to skip. 39 of 40 attended at 75% gives a
+//           budget of 10h, but only the 1h still on the calendar is leave.
 //
 // The session-equivalent of the budget is floored against the largest session
 // still to come. 9.75h of budget on 1.0h classes is nine classes, not ten:
@@ -1111,10 +1115,13 @@ function stats(code, hypo){
   const attended = held - absent;
   const budget = attended + future - thr*total;
   const step = maxH || 1;
+  const leave = Math.min(future, Math.max(0, budget));
   const st = { code, thr, held, absent, attended, total, future, nHeld, nAbsent, budget,
                pct: nHeld ? attended/held : null,
-               budgetHours: Math.max(0, budget),
-               budgetSessions: bestMode() ? mostClasses(left, budget) : Math.max(0, Math.floor(Math.max(0,budget)/step)),
+               budgetHours: leave,
+               // leave <= future and step is the longest class left, so this
+               // can never count more classes than remain.
+               budgetSessions: bestMode() ? mostClasses(left, leave) : Math.floor(leave/step),
                // Could attending everything still attendable reach the bar? A
                // class marked to miss can still be attended, so it counts here.
                step, reachable: budget + ahead >= -1e-9 };
@@ -1122,7 +1129,9 @@ function stats(code, hypo){
   // At the bar today, under it by term end. Only classes marked to miss can do
   // that: attending every future class never lowers a percentage below the bar.
   st.underByEnd = budget < -1e-9 && (st.pct == null || st.pct >= thr);
-  st.state = !nHeld ? 'none' : (st.pct < thr || st.underByEnd) ? 'over' : (st.budgetHours < step ? 'close' : 'safe');
+  // With no unmarked class left there is no next absence to warn about, so a
+  // course at the bar is safe, not close.
+  st.state = !nHeld ? 'none' : (st.pct < thr || st.underByEnd) ? 'over' : (left.length && st.budgetHours < step ? 'close' : 'safe');
   return st;
 }
 
@@ -1144,6 +1153,7 @@ function stateLine(st){
   // longest class, and in this mode a shorter one may still fit.
   if(bestMode() && st.budgetSessions) return 'Up to ' + st.budgetSessions + ' ' + (st.budgetSessions===1?'class':'classes')
     + ' of leave left if you skip the shortest ones first (' + hDown(st.budgetHours) + 'h in all).';
+  if(!st.future) return 'No classes left to skip. You end the term at or above ' + Math.round(st.thr*100) + '%.';
   if(st.state === 'close') return 'Less than one class of leave left (' + hDown(st.budgetHours) + 'h). One more absence puts you under ' + Math.round(st.thr*100) + '%.';
   return st.budgetSessions + ' ' + (st.budgetSessions===1?'class':'classes') + ' of leave left, counting each as ' + h1(st.step) + 'h, the longest still to come (' + hDown(st.budgetHours) + 'h in all).';
 }
