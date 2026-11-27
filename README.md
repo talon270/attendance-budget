@@ -167,7 +167,8 @@ a Safe / Best possible switch, and `Atten.setRounding('best')` does the same fro
 the console. Best possible rounds hours and percentages to the nearest tenth, so
 9.75h prints as 9.8h, a figure .05h above what you have. Leave in classes becomes
 the true maximum: how many of your real remaining classes fit if you skip the
-shortest first. The class count is only reachable by skipping in that order, so
+shortest first. It names the mix — "4 lectures and 6 tutorials", not "10 classes" — since
+the shortest are the tutorials. The count is only reachable by skipping in that order, so
 each row says **at most**, which is also how you can tell the mode is on. Colours
 and the planner's verdicts read the raw numbers, so neither changes. A percentage
 never rounds up across a whole percent: 74.96% prints as 74.96%, not 75.0%. A

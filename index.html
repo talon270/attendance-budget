@@ -1085,21 +1085,34 @@ const thresholdOf = code => (S.thresholds && S.thresholds[code] != null) ? S.thr
 // cancelled whatever the plan says.
 // The most of these classes that fit in the budget. Shortest first is optimal:
 // every class costs its own hours, and the absences stay in the total.
-function mostClasses(hours, budget){
-  let n = 0, spent = 0;
-  for(const h of hours.sort((a,b) => a - b)){ if(spent + h > budget + 1e-9) break; spent += h; n++; }
-  return n;
+// Returns how many, and how many of each kind: "10 classes" alone hides that
+// the shortest-first pick is 6 tutorials and 4 lectures, not 10 lectures.
+function mostClasses(left, budget){
+  let n = 0, spent = 0; const by = {};
+  for(const x of left.slice().sort((a,b) => a.h - b.h)){
+    if(spent + x.h > budget + 1e-9) break;
+    spent += x.h; n++; by[x.comp] = (by[x.comp] || 0) + 1;
+  }
+  return { n, by };
 }
 
 // A lecture and a tutorial are different prices. 3.0h of leave is 2 lectures
 // of 1.5h or 3 tutorials of 1h; "2 classes" hides the tutorial you could skip.
 // Each option is floored against that component's longest class and capped at
 // how many of it are left. The options are alternatives, never a sum.
-const COMP_WORD = { LEC:'lecture', TUT:'tutorial', PRA:'practical' };
+const COMP_WORD = { LEC:'lecture', TUT:'tutorial', PRA:'practical', EXTRA:'make-up' };
 const compWord = (c, n) => { const w = COMP_WORD[c] || 'class'; return n === 1 ? w : w + (w === 'class' ? 'es' : 's'); };
 function leaveOptions(hours, parts){
   return parts.map(p => ({ comp: p.comp, n: Math.min(p.rem, Math.floor(hours/p.hpc + 1e-9)) }))
     .filter(o => o.n > 0).map(o => o.n + ' ' + compWord(o.comp, o.n));
+}
+// The shortest-first pick named by kind, longest kind first: "4 lectures and
+// 6 tutorials". Empty when it is all one kind, where "classes" says it already.
+function bestMix(st){
+  const ks = st.bestBy ? Object.keys(st.bestBy) : [];
+  if(ks.length < 2) return '';
+  const hOf = k => (st.leaveParts.find(p => p.comp === k) || {hpc: 0}).hpc;
+  return ks.sort((a,z) => hOf(z) - hOf(a)).map(k => st.bestBy[k] + ' ' + compWord(k, st.bestBy[k])).join(' and ');
 }
 // Two components of different lengths: only then does the split say anything.
 const splitLeave = st => !bestMode() && st.leaveParts.length > 1 && st.leaveParts[0].hpc !== st.leaveParts[st.leaveParts.length-1].hpc;
@@ -1124,7 +1137,7 @@ function stats(code, hypo){
     // the moment you mark it rather than on the day it passes.
     else if(mark === 'absent') ahead += s.hours;
     else {
-      future += s.hours; left.push(s.hours); if(s.hours > maxH) maxH = s.hours;
+      future += s.hours; left.push({h: s.hours, comp: s.comp}); if(s.hours > maxH) maxH = s.hours;
       const g = leftBy[s.comp] = leftBy[s.comp] || {n:0, h:0}; g.n++; if(s.hours > g.h) g.h = s.hours;
     }
   });
@@ -1132,12 +1145,15 @@ function stats(code, hypo){
   const budget = attended + future - thr*total;
   const step = maxH || 1;
   const leave = Math.min(future, Math.max(0, budget));
+  const best = bestMode() ? mostClasses(left, leave) : null;
   const st = { code, thr, held, absent, attended, total, future, nHeld, nAbsent, budget,
                pct: nHeld ? attended/held : null,
                budgetHours: leave,
                // leave <= future and step is the longest class left, so this
                // can never count more classes than remain.
-               budgetSessions: bestMode() ? mostClasses(left, leave) : Math.floor(leave/step),
+               budgetSessions: best ? best.n : Math.floor(leave/step),
+               // Best possible only: the kinds the shortest-first pick is made of.
+               bestBy: best ? best.by : null,
                // Could attending everything still attendable reach the bar? A
                // class marked to miss can still be attended, so it counts here.
                step, reachable: budget + ahead >= -1e-9,
@@ -1162,7 +1178,7 @@ function stateLine(st){
   // the leave would withhold the one number the student came for.
   if(st.state === 'none') return 'No classes held yet - ' + h1(st.total) + 'h scheduled. That leaves '
     + hDown(st.budgetHours) + 'h of leave (' + (bestMode() ? 'up to ' : '') + st.budgetSessions + ' ' + (st.budgetSessions===1?'class':'classes')
-    + (bestMode() ? '' : ' of ' + h1(st.step) + 'h') + ') at a ' + Math.round(st.thr*100) + '% bar.';
+    + (bestMode() ? (bestMix(st) ? ': ' + bestMix(st) : '') : ' of ' + h1(st.step) + 'h') + ') at a ' + Math.round(st.thr*100) + '% bar.';
   if(st.state === 'over'){
     let l = 'You are ' + hUp(st.shortHours) + 'h short of ' + Math.round(st.thr*100) + '%. ' + h1(st.future) + 'h of classes remain.';
     if(!st.reachable) l += ' Attending every one of them still leaves you under the bar - this course cannot be recovered by attendance alone.';
@@ -1172,7 +1188,7 @@ function stateLine(st){
   // Ahead of the close line: its "less than one class" is measured against the
   // longest class, and in this mode a shorter one may still fit.
   if(bestMode() && st.budgetSessions) return 'Up to ' + st.budgetSessions + ' ' + (st.budgetSessions===1?'class':'classes')
-    + ' of leave left if you skip the shortest ones first (' + hDown(st.budgetHours) + 'h in all).';
+    + ' of leave left if you skip the shortest ones first' + (bestMix(st) ? ': ' + bestMix(st) : '') + ' (' + hDown(st.budgetHours) + 'h in all).';
   if(!st.future) return 'No classes left to skip. You end the term at or above ' + Math.round(st.thr*100) + '%.';
   if(splitLeave(st)){
     const opts = leaveOptions(st.budgetHours, st.leaveParts), big = compWord(st.leaveParts[0].comp, 1);
@@ -1576,7 +1592,7 @@ function leaveCell(st){
     if(opts.length) return '<b>' + opts[0] + '</b><span>' + (opts.length > 1 ? 'or ' + opts.slice(1).join(' or ') + ', ' : '') + hDown(st.budgetHours) + 'h</span>';
   }
   // "at most" is the standing sign that Best possible is on.
-  return '<b>' + st.budgetSessions + ' class' + (st.budgetSessions===1?'':'es') + '</b><span>' + (bestMode() ? 'at most, ' : '') + hDown(st.budgetHours) + 'h</span>';
+  return '<b>' + st.budgetSessions + ' class' + (st.budgetSessions===1?'':'es') + '</b><span>' + (bestMode() ? 'at most' + (bestMix(st) ? ': ' + bestMix(st) : '') + ', ' : '') + hDown(st.budgetHours) + 'h</span>';
 }
 
 function overviewView(){
@@ -1931,17 +1947,26 @@ function portalPlan(blocks, totals){
     b.entries.forEach(e => {
       const want = e.mark === 'P' ? 'attended' : 'absent';
       e.mark === 'P' ? row.att++ : row.abs++;
-      let s = (byDate[e.date]||[])[e.n-1] || (e.n === 1 ? (xByDate[e.date]||[])[0] : null);
+      // "-2" is the second class that day. Timetable classes fill the first
+      // slots and make-ups the rest, so on a day with no timetable class the
+      // second make-up is extras[1], not a second claim on extras[0].
+      const tt = byDate[e.date] || [], k = e.n - 1 - tt.length;
+      let s = tt[e.n-1] || (k >= 0 ? (xByDate[e.date]||[])[k] : null);
       if(s){
         used.add(s.id); plan.marks[s.id] = want;
         const cur = markOf(s);
         if(cur !== want){ row.changed++; if(S.log[s.id]) row.handset++; }
         return;
       }
-      const id = c.code+'|EXTRA|X|'+e.date+'|'+(tmpl && tmpl.start);
-      if(!tmpl || e.date < CALENDAR.start || e.date > CALENDAR.end || addIds.has(id)){ row.unplaced.push(e.date); return; }
+      // A make-up's id is its start time, so two on one day need two times. The
+      // portal gives none: class n of the day starts n-1 slots after the usual
+      // one, 10 minutes apart, so it never sits on the timetable class it follows.
+      // A guess, as the usual slot is.
+      const len = tmpl ? tmpl.end - tmpl.start : 0, at = tmpl ? tmpl.start + (e.n - 1)*(len + 10) : 0;
+      const id = c.code+'|EXTRA|X|'+e.date+'|'+at;
+      if(!tmpl || at + len > 24*60 || e.date < CALENDAR.start || e.date > CALENDAR.end || addIds.has(id)){ row.unplaced.push(e.date); return; }
       addIds.add(id); row.added.push(e.date);
-      plan.adds.push({ x:{code:c.code, date:e.date, start:tmpl.start, end:tmpl.end}, id, want });
+      plan.adds.push({ x:{code:c.code, date:e.date, start:at, end:at + len}, id, want });
     });
     // Before the enrolment date the portal counts every class as attended. That
     // is checked before "already cancelled", because an earlier paste, with no
