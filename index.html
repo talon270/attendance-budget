@@ -751,7 +751,7 @@ td.num,th.num{text-align:right; font-variant-numeric:tabular-nums; font-size:.82
 
 // --- Constants -------------------------------------------------------------
 
-const SCHEMA_VERSION = 7;   // 2 adds countFrom; 3 made theme a palette id; 4 and 5 retire some of them; 6 adds reviewedThrough and leavePlan; 7 adds rounding
+const SCHEMA_VERSION = 8;   // 2 adds countFrom; 3 made theme a palette id; 4 and 5 retire some of them; 6 adds reviewedThrough and leavePlan; 7 adds rounding; 8 adds portal
 const STORE_KEY   = 'atten.v1';        // the whole profile, one key
 const UNDO_KEY     = 'atten.undo';     // pre-import snapshot, one deep
 const ARCHIVE_PRE  = 'atten.archive.'; // a displaced semester, never mixed in
@@ -886,7 +886,13 @@ function blank(){
            leavePlan: [],
            // 'safe' rounds every figure against you; 'best' rounds to the nearest
            // tenth and counts leave as the most real classes that fit.
-           rounding: 'safe' };
+           rounding: 'safe',
+           // The portal's own hours, per course and component, from the summary
+           // table: {code: {asOf, comps: {LEC: {date, n, att, held, cAtt, cHeld}}}}.
+           // Classes up to date (and the nth that day) are counted from these,
+           // not from the log. Empty, the default, means every figure comes from
+           // the log as before, so v7 needs nothing but the blank filled in.
+           portal: {} };
 }
 function migrate(o){
   if(!o || typeof o !== 'object') return blank();
@@ -980,7 +986,7 @@ function sessions(){
   (S.extras||[]).forEach(x => out.push({
     id: x.code+'|EXTRA|X|'+x.date+'|'+x.start, code: x.code, comp: 'EXTRA', sec: 'X',
     date: x.date, start: x.start, end: x.end, room: x.note||'', hours: contactHours(x.start, x.end),
-    swapped: false, extra: true, counted: x.date >= cf
+    xcomp: x.comp || null, swapped: false, extra: true, counted: x.date >= cf
   }));
   out.sort((a,b) => a.date < b.date ? -1 : a.date > b.date ? 1 : a.start - b.start);
   _sessions = out;
@@ -1117,12 +1123,39 @@ function bestMix(st){
 // Two components of different lengths: only then does the split say anything.
 const splitLeave = st => !bestMode() && st.leaveParts.length > 1 && st.leaveParts[0].hpc !== st.leaveParts[st.leaveParts.length-1].hpc;
 
+// The portal baseline for a course, or null. A class is inside it when it is
+// on or before its component's cut. A make-up pasted from the portal carries
+// its component; one added by hand does not, and is judged by the earliest
+// cut, the date by which the portal has surely recorded every class.
+function portalBase(code){
+  const b = S.portal && S.portal[code];
+  if(!b || !b.comps || !Object.keys(b.comps).length) return null;
+  const ks = Object.keys(b.comps), first = ks.map(k => b.comps[k]).sort((a,z) => a.date < z.date ? -1 : a.date > z.date ? 1 : a.n - z.n)[0];
+  const sum = f => ks.reduce((a,k) => a + b.comps[k][f], 0);
+  return { asOf: b.asOf, comps: b.comps, first, att: sum('att'), held: sum('held'), cAtt: sum('cAtt'), cHeld: sum('cHeld') };
+}
+// ord counts this component's classes on that day so far, 1-based, so "-2"
+// on the portal is the second class of the day here.
+function inBase(base, s, ord){
+  if(!base) return false;
+  const cut = s.extra ? (s.xcomp && base.comps[s.xcomp]) || base.first : base.comps[s.comp];
+  return !!cut && (s.date < cut.date || (s.date === cut.date && ord <= cut.n));
+}
+
 function stats(code, hypo){
-  const thr = thresholdOf(code);
-  let held = 0, absent = 0, total = 0, future = 0, ahead = 0, maxH = 0, nHeld = 0, nAbsent = 0;
+  const thr = thresholdOf(code), base = portalBase(code), ords = {};
+  // Inside the baseline the portal's own hours stand in for every class: its
+  // waiver and its 2h lecture are in them, and no timetable length is.
+  let held = base ? base.held : 0, absent = base ? base.held - base.att : 0, total = held, future = 0, ahead = 0, maxH = 0,
+      nHeld = base ? base.cHeld : 0, nAbsent = base ? base.cHeld - base.cAtt : 0;
   const todayK = today(), now = nowMin(), left = [], leftBy = {};
   sessions().forEach(s => {
     if(s.code !== code) return;
+    if(base){
+      const k = (s.extra ? s.xcomp || 'EXTRA' : s.comp) + '|' + s.date;
+      ords[k] = (ords[k] || 0) + 1;
+      if(inBase(base, s, ords[k])) return;
+    }
     if(!s.counted) return;
     let mark = markOf(s);
     if(mark === 'cancelled') return;
@@ -1595,6 +1628,28 @@ function leaveCell(st){
   return '<b>' + st.budgetSessions + ' class' + (st.budgetSessions===1?'':'es') + '</b><span>' + (bestMode() ? 'at most' + (bestMix(st) ? ': ' + bestMix(st) : '') + ', ' : '') + hDown(st.budgetHours) + 'h</span>';
 }
 
+// The portal's figure beside this app's, and the classes that make them differ.
+// A gap nobody explains reads as a bug in one of them.
+function portalLine(code, st){
+  const base = portalBase(code); if(!base) return '';
+  const ords = {}, since = [], todayK = today(), now = nowMin();
+  sessions().forEach(s => {
+    if(s.code !== code) return;
+    const k = (s.extra ? s.xcomp || 'EXTRA' : s.comp) + '|' + s.date; ords[k] = (ords[k] || 0) + 1;
+    if(inBase(base, s, ords[k]) || !s.counted || markOf(s) === 'cancelled') return;
+    if(s.date < todayK || (s.date === todayK && s.end <= now)) since.push(s);
+  });
+  const pp = base.att/base.held;
+  let t = 'Portal record, pasted ' + prettyDate(base.asOf) + ': <b>' + pctText(pp) + '</b> (' + h1(base.att) + ' of ' + h1(base.held) + 'h). ';
+  if(!since.length) t += 'This app counts nothing after it, so the two agree.';
+  else {
+    const miss = since.filter(s => markOf(s) === 'absent').length;
+    t += 'This app adds the ' + since.length + ' class' + (since.length===1?'':'es') + ' held since (' + esc(dateList(since.map(s => s.date))) + '), '
+      + (miss ? miss + ' missed' : 'all attended') + ', for ' + (st.pct == null ? '—' : pctText(st.pct)) + '.';
+  }
+  return '<p class="subl">' + t + '</p>';
+}
+
 function overviewView(){
   const all = S.courses.map(c => ({c, st: stats(c.code)}));
   // Worst first. What you open this page to find out is which course is in
@@ -1618,7 +1673,7 @@ function overviewView(){
             pct + ' attended in ' + c.code + ', against a ' + Math.round(st.thr*100) + ' percent bar')
             + '<em>bar ' + Math.round(st.thr*100) + '%</em></div>')
         + '<p class="subl">' + h1(st.attended) + 'h attended of ' + h1(st.held) + 'h held &middot; ' + h1(st.total) + 'h scheduled in all</p>'
-        + courseHistory(c.code) + '</div>';
+        + portalLine(c.code, st) + courseHistory(c.code) + '</div>';
     }
     return '<article class="course ' + st.state + '">'
       + '<div class="crow" data-course="' + esc(c.code) + '">'
@@ -1922,7 +1977,7 @@ function portalParse(text){
 // Turns parsed blocks into what an apply would write. Reads S, writes nothing.
 function portalPlan(blocks, totals){
   totals = totals || {};
-  const plan = { rows: [], marks: {}, cancels: [], adds: [], through: null };
+  const plan = { rows: [], marks: {}, cancels: [], adds: [], through: null, base: {}, baseRows: [] };
   const addIds = new Set(), all = sessions();
   blocks.forEach(b => {
     const row = { head: b.code + ' ' + b.token, n: b.entries.length, err: b.err, att: 0, abs: 0, changed: 0,
@@ -1966,13 +2021,29 @@ function portalPlan(blocks, totals){
       const id = c.code+'|EXTRA|X|'+e.date+'|'+at;
       if(!tmpl || at + len > 24*60 || e.date < CALENDAR.start || e.date > CALENDAR.end || addIds.has(id)){ row.unplaced.push(e.date); return; }
       addIds.add(id); row.added.push(e.date);
-      plan.adds.push({ x:{code:c.code, date:e.date, start:at, end:at + len}, id, want });
+      plan.adds.push({ x:{code:c.code, date:e.date, start:at, end:at + len, comp}, id, want });
     });
     // Before the enrolment date the portal counts every class as attended. That
     // is checked before "already cancelled", because an earlier paste, with no
     // summary row, proposed exactly these classes as cancelled.
     const t = totals[b.code], tc = t && t.comps && t.comps[compOf(b.token)], enrol = tc && tc.enrol;
     if(tc){ row.enrol = enrol; row.portalHeld = tc.wav[1]; }
+    // The summary counts the first N classes of the daily table, N its regular
+    // held count; the rest are classes it has not caught up with yet. So the
+    // cut is the Nth daily class. With none since enrolment, the cut is the
+    // day before it, and the baseline holds the waiver alone.
+    if(tc){
+      const ent = b.entries.slice().sort((a,z) => a.date < z.date ? -1 : a.date > z.date ? 1 : a.n - z.n), N = tc.reg[1];
+      const e = N > 0 ? ent[Math.min(N, ent.length) - 1] : null;
+      const cut = e ? {date: e.date, n: e.n} : {date: addDays(enrol || CALENDAR.start, -1), n: 99};
+      const nb = { date: cut.date, n: cut.n, att: tc.hWav[0], held: tc.hWav[1], cAtt: tc.wav[0], cHeld: tc.wav[1] };
+      const old = S.portal[c.code] && S.portal[c.code].comps && S.portal[c.code].comps[comp];
+      const br = { head: row.head, nb, old, behind: ent.length - Math.min(N, ent.length) };
+      // An older paste never replaces a newer record.
+      if(old && old.cHeld > nb.cHeld) br.stale = true;
+      else if(!old || JSON.stringify(old) !== JSON.stringify(nb)){ (plan.base[c.code] = plan.base[c.code] || {})[comp] = nb; br.change = true; }
+      plan.baseRows.push(br);
+    }
     Object.keys(byDate).forEach(d => byDate[d].forEach(s => {
       if(used.has(s.id)) return;
       if(enrol && s.date < enrol){
@@ -2136,7 +2207,8 @@ function portalShow(){
   const missing = Array.from(new Set(uncheckedSessions().filter(s => !s.extra && s.date <= p.through && markOf(s) !== 'cancelled'
     && !covered.has(s.code + ' ' + s.comp)).map(s => s.code + ' ' + s.comp)));
   const rt = !missing.length && p.through && (!S.reviewedThrough || p.through > S.reviewedThrough) ? p.through : null;
-  const useful = changed + p.cancels.length + p.adds.length + (rt ? 1 : 0);
+  const nBase = p.baseRows.filter(r => r.change).length;
+  const useful = changed + p.cancels.length + p.adds.length + (rt ? 1 : 0) + nBase;
   let h = sum;
   p.rows.forEach(r => {
     h += '<div class="ckday"><div class="spread"><h4>' + esc(r.head) + '</h4><span class="tiny muted">' + r.n + ' classes on the record</span></div>';
@@ -2152,6 +2224,8 @@ function portalShow(){
     if(r.skipped) h += '<br><span class="est">' + r.skipped + ' mark(s) were neither P nor A and were ignored.</span>';
     h += '</p></div>';
   });
+  p.baseRows.filter(r => r.stale).forEach(r => { h += '<p class="tiny est" style="margin:10px 0 0">' + esc(r.head) + ': this paste counts ' + r.nb.cHeld
+    + ' classes, the stored record ' + r.old.cHeld + '. It is older, so the stored record is kept.</p>'; });
   if(missing.length) h += '<p class="tiny est" style="margin:10px 0 0">Classes stay unchecked: this paste has no readable block for ' + esc(missing.join(', ')) + '.</p>';
   if(!useful){ out.innerHTML = h + '<div class="msg ok" role="status" style="margin-top:12px">Nothing to change: this app already agrees with the portal.</div>'; return; }
   PORTAL = Object.assign(p, {rt});
@@ -2159,6 +2233,8 @@ function portalShow(){
   h += '<div style="margin-top:12px">'
     + ck('pt-cancel', p.cancels.length, 'Cancel the <b>' + p.cancels.length + '</b> class' + (p.cancels.length===1?'':'es') + ' the portal does not list. A cancelled class leaves the count, which can raise your percentage; untick it if a lecturer may just not have entered attendance yet.')
     + ck('pt-add', p.adds.length, 'Add the <b>' + p.adds.length + '</b> class' + (p.adds.length===1?'':'es') + ' the portal lists that your timetable does not, as make-ups, using that component\'s usual time.')
+    + ck('pt-base', nBase, 'Count each course up to the portal\'s last counted class from the portal\'s own hours, waiver included, for <b>' + nBase + '</b> component'
+      + (nBase===1?'':'s') + '. Your percentage then matches the portal\'s TOT%, plus only the classes it has not counted yet. The marks above still apply to the classes after that.')
     + ck('pt-through', rt ? 1 : 0, 'Mark classes up to <b>' + esc(prettyDate(rt || '')) + '</b> as checked, since the portal covers them. Classes after a course\'s last portal date stay as they are.')
     + '</div><div class="row" style="margin-top:12px"><button class="btn primary" id="pt-ok">Apply the portal record</button> <button class="btn" id="pt-clear">Clear</button></div>';
   out.innerHTML = h;
@@ -2166,7 +2242,7 @@ function portalShow(){
 function applyPortal(){
   const p = PORTAL; if(!p) return;
   const on = id => { const e = $(id); return !!(e && e.checked); };
-  const was = {extras: S.extras.slice(), reviewedThrough: S.reviewedThrough};
+  const was = {extras: S.extras.slice(), reviewedThrough: S.reviewedThrough, portal: JSON.parse(JSON.stringify(S.portal || {}))};
   const g = {attended:[], absent:[], cancelled:[]};
   Object.keys(p.marks).forEach(id => g[p.marks[id]].push(id));
   const nAdd = on('#pt-add') ? p.adds.length : 0, nCan = on('#pt-cancel') ? p.cancels.length : 0;
@@ -2175,6 +2251,10 @@ function applyPortal(){
   const before = {};
   Object.keys(g).forEach(k => Object.assign(before, writeMarks(g[k], k)));
   if(p.rt && on('#pt-through')) S.reviewedThrough = p.rt;
+  if(on('#pt-base')) Object.keys(p.base).forEach(code => {
+    const cur = S.portal[code] = S.portal[code] || {comps: {}};
+    Object.assign(cur.comps, p.base[code]); cur.asOf = today();
+  });
   invalidate(); save(); PORTAL = null;
   remember('Applied the portal record: ' + Object.keys(before).length + ' mark' + (Object.keys(before).length===1?'':'s') + ' changed, ' + nCan + ' cancelled, ' + nAdd + ' added', before, was);
   render();

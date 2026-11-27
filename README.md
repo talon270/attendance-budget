@@ -35,7 +35,7 @@ deploy .` puts it on Cloudflare with no changes.
 | Tab | What it does |
 |---|---|
 | Overview | Opens on the next class, its course's percentage, and what skipping it costs. Under it, one compact row per course — attended with its bar, leave in classes then hours, missed so far, next class — each opening to that course's whole term. A rail carries term progress, the next seven days and the per-course bar |
-| Log | **Check in**: the oldest unchecked week of held classes, one tap per class and "All attended" per day. **Fix one course**: every class of the term, newest first. **Paste the portal record**: the portal's attendance table, pasted as copied, overwrites logged marks, with cancelled and make-up classes proposed from its dates. Paste the summary table above it too: its hours and its enrolment waiver are on no other page, and classes before your enrolment date are then kept as attended rather than proposed cancelled. With no timetable loaded the same paste box sits on the empty Overview and prints each course's percentage in hours, as the portal's TOT% counts it, with leave priced per lecture and per tutorial, saving nothing. **Reconcile** against the official record as `84.4` or `27/32`. **Start counting from** |
+| Log | **Check in**: the oldest unchecked week of held classes, one tap per class and "All attended" per day. **Fix one course**: every class of the term, newest first. **Paste the portal record**: the portal's attendance table, pasted as copied, overwrites logged marks, with cancelled and make-up classes proposed from its dates. Paste the summary table above it too: its hours and its enrolment waiver are on no other page, and classes before your enrolment date are then kept as attended rather than proposed cancelled. Apply also stores the portal's own hours as each course's record up to the last class its summary has counted; the Overview counts from that record plus only the classes held since, and prints the portal's figure beside its own with the dates that differ. With no timetable loaded the same paste box sits on the empty Overview and prints each course's percentage in hours, as the portal's TOT% counts it, with leave priced per lecture and per tutorial, saving nothing. **Reconcile** against the official record as `84.4` or `27/32`. **Start counting from** |
 | Leave | A live calendar from today to term end. Click class days to plan them off; every other day re-judges itself against the plan. Per-course leave before and after, **Breaks you can afford**, and one button that marks the plan as skipping |
 | Week | The timetable as a grid. Click a class for Attended / Missed / Cancelled beside it. Add a make-up class from the form underneath |
 | Settings | Rounding (Safe or Best possible), import (as a diff), undo the last import, backup, restore, clear, download a profile that could not be read — and the semester calendar editor, folded away |
@@ -326,6 +326,14 @@ is for. Their colours come from the active palette through the kernel's own
 naming what went wrong. Loading a plain `bob-plan` export tells you it got
 `bob-plan` and needs `bob-attendance`, and why: a plan export carries section
 keys but no meeting times.
+
+**The portal's summary lags its own daily table, so the app starts from the summary.**
+The summary counts the first N classes of the daily table; on one paste it had not yet
+counted a tutorial from ten days before. Counting every class from the timetable put the
+app 0.6% above the portal with no reason shown. The past now comes from the portal's
+hours, waiver and real class lengths included — one lecture it counts as 2h, not the
+timetable's 1.5h — and only classes after the summary's last one come from your log.
+An older paste never replaces a newer record.
 
 ## What is solid and what is assumed
 
