@@ -1091,10 +1091,23 @@ function mostClasses(hours, budget){
   return n;
 }
 
+// A lecture and a tutorial are different prices. 3.0h of leave is 2 lectures
+// of 1.5h or 3 tutorials of 1h; "2 classes" hides the tutorial you could skip.
+// Each option is floored against that component's longest class and capped at
+// how many of it are left. The options are alternatives, never a sum.
+const COMP_WORD = { LEC:'lecture', TUT:'tutorial', PRA:'practical' };
+const compWord = (c, n) => { const w = COMP_WORD[c] || 'class'; return n === 1 ? w : w + (w === 'class' ? 'es' : 's'); };
+function leaveOptions(hours, parts){
+  return parts.map(p => ({ comp: p.comp, n: Math.min(p.rem, Math.floor(hours/p.hpc + 1e-9)) }))
+    .filter(o => o.n > 0).map(o => o.n + ' ' + compWord(o.comp, o.n));
+}
+// Two components of different lengths: only then does the split say anything.
+const splitLeave = st => !bestMode() && st.leaveParts.length > 1 && st.leaveParts[0].hpc !== st.leaveParts[st.leaveParts.length-1].hpc;
+
 function stats(code, hypo){
   const thr = thresholdOf(code);
   let held = 0, absent = 0, total = 0, future = 0, ahead = 0, maxH = 0, nHeld = 0, nAbsent = 0;
-  const todayK = today(), now = nowMin(), left = [];
+  const todayK = today(), now = nowMin(), left = [], leftBy = {};
   sessions().forEach(s => {
     if(s.code !== code) return;
     if(!s.counted) return;
@@ -1110,7 +1123,10 @@ function stats(code, hypo){
     // stops counting toward what you will have attended, so the budget drops
     // the moment you mark it rather than on the day it passes.
     else if(mark === 'absent') ahead += s.hours;
-    else { future += s.hours; left.push(s.hours); if(s.hours > maxH) maxH = s.hours; }
+    else {
+      future += s.hours; left.push(s.hours); if(s.hours > maxH) maxH = s.hours;
+      const g = leftBy[s.comp] = leftBy[s.comp] || {n:0, h:0}; g.n++; if(s.hours > g.h) g.h = s.hours;
+    }
   });
   const attended = held - absent;
   const budget = attended + future - thr*total;
@@ -1124,7 +1140,11 @@ function stats(code, hypo){
                budgetSessions: bestMode() ? mostClasses(left, leave) : Math.floor(leave/step),
                // Could attending everything still attendable reach the bar? A
                // class marked to miss can still be attended, so it counts here.
-               step, reachable: budget + ahead >= -1e-9 };
+               step, reachable: budget + ahead >= -1e-9,
+               // Leave priced per component, longest first. A make-up is a one-off,
+               // so it is not a kind of class you can plan to skip.
+               leaveParts: Object.keys(leftBy).filter(k => k !== 'EXTRA')
+                 .map(k => ({comp: k, rem: leftBy[k].n, hpc: leftBy[k].h})).sort((a,z) => z.hpc - a.hpc) };
   st.shortHours = st.pct == null ? 0 : Math.max(0, thr*held - attended);
   // At the bar today, under it by term end. Only classes marked to miss can do
   // that: attending every future class never lowers a percentage below the bar.
@@ -1154,6 +1174,12 @@ function stateLine(st){
   if(bestMode() && st.budgetSessions) return 'Up to ' + st.budgetSessions + ' ' + (st.budgetSessions===1?'class':'classes')
     + ' of leave left if you skip the shortest ones first (' + hDown(st.budgetHours) + 'h in all).';
   if(!st.future) return 'No classes left to skip. You end the term at or above ' + Math.round(st.thr*100) + '%.';
+  if(splitLeave(st)){
+    const opts = leaveOptions(st.budgetHours, st.leaveParts), big = compWord(st.leaveParts[0].comp, 1);
+    if(st.state === 'close') return 'Less than one ' + big + ' of leave left (' + hDown(st.budgetHours) + 'h). '
+      + (opts.length ? 'You can still miss ' + opts.join(' or ') + '; one more ' + big + ' puts you under ' : 'One more absence puts you under ') + Math.round(st.thr*100) + '%.';
+    return 'Leave left: ' + opts.join(' or ') + ' (' + hDown(st.budgetHours) + 'h in all).';
+  }
   if(st.state === 'close') return 'Less than one class of leave left (' + hDown(st.budgetHours) + 'h). One more absence puts you under ' + Math.round(st.thr*100) + '%.';
   return st.budgetSessions + ' ' + (st.budgetSessions===1?'class':'classes') + ' of leave left, counting each as ' + h1(st.step) + 'h, the longest still to come (' + hDown(st.budgetHours) + 'h in all).';
 }
@@ -1545,6 +1571,10 @@ function progressCard(all){
 function leaveCell(st){
   if(st.underByEnd) return '<b>under by end</b><span>' + hUp(-st.budget) + 'h short</span>';
   if(st.state === 'over') return '<b>under the bar</b><span>' + hUp(st.shortHours) + 'h short</span>';
+  if(splitLeave(st)){
+    const opts = leaveOptions(st.budgetHours, st.leaveParts);
+    if(opts.length) return '<b>' + opts[0] + '</b><span>' + (opts.length > 1 ? 'or ' + opts.slice(1).join(' or ') + ', ' : '') + hDown(st.budgetHours) + 'h</span>';
+  }
   // "at most" is the standing sign that Best possible is on.
   return '<b>' + st.budgetSessions + ' class' + (st.budgetSessions===1?'':'es') + '</b><span>' + (bestMode() ? 'at most, ' : '') + hDown(st.budgetHours) + 'h</span>';
 }
@@ -1781,11 +1811,73 @@ const DATE_CELL = /(\d{1,2})\s+([A-Za-z]{3})[A-Za-z]*\s*-\s*(\d+)/g;
 const PORTAL_QUIET_DAYS = 14;
 let PORTAL = null;
 
+// The summary table sits above the daily one and is the only place two facts
+// appear. First, the hours: its TOT% is "attendance with credit hours", so a
+// lecture of 85 minutes counts 1.5h and a tutorial of 55 counts 1h. 20/24
+// lectures and 6/12 tutorials is 36/48h = 75.0% there; counting classes gives
+// 26/36 = 72.2%. Second, the waiver: classes held before your enrolment date
+// count as attended. Enrolled two weeks late, 15/20 on the daily table is
+// 19/24 with the waiver - 75.0% against 79.2%.
+// The daily table never lists a waived class, so without this row the app
+// cannot know one happened.
+//
+// A row is "CODE - Title  credits x3  enrolment x3  ...", where an enrolment
+// cell is a date or "-" for a component the course does not have. Each cell
+// after that holds two figures, regular then with waiver, one per active
+// component: attended/held classes, a condonement count, then attended/held
+// hours, then TOT% with waiver and TOT% regular. Copied from a browser, one
+// row spans three lines; a row is read until its two percentages.
+const SUM_COMPS = ['LEC', 'TUT', 'PRA'];
+const SUM_ENROL = '(\\d{1,2}(?:st|nd|rd|th)\\s+[A-Za-z]{3,}\\s+\\d{4}|-)';
+// The title is lazy and the credits must sit just before three enrolment cells,
+// so "A History Since 1945  3 1 0" reads 3 1 0, not 1945 3 1.
+const SUM_HEAD = new RegExp('^(\\S+)\\s+-\\s+.+?\\s+(\\d+(?:\\.\\d+)?)\\s+(\\d+(?:\\.\\d+)?)\\s+(\\d+(?:\\.\\d+)?)\\s+'
+  + SUM_ENROL + '\\s+' + SUM_ENROL + '\\s+' + SUM_ENROL + '(?:\\s+(.*))?$');
+const FRAC = /(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/g;
+// A daily block names its component as LECL1, TUTT1: the prefix is the kind.
+const compOf = token => SUM_COMPS.find(c => token.indexOf(c) === 0) || token;
+// A paste with no summary row carries no durations. These are the usual
+// lengths, 85 and 55 minutes; a guess, and the page tags every figure built on it.
+const PORTAL_HOURS = { LEC: 1.5, TUT: 1 };
+
+function sumDate(cell){
+  const m = cell.match(/^(\d{1,2})\w*\s+([A-Za-z]{3})[A-Za-z]*\s+(\d{4})$/), mo = m && MONTHS[m[2].toLowerCase()];
+  return mo ? m[3] + '-' + String(mo).padStart(2,'0') + '-' + m[1].padStart(2,'0') : null;
+}
+function sumRead(code, enrol, rest){
+  const act = SUM_COMPS.filter((c, i) => enrol[i] !== '-');
+  const fr = Array.from(rest.matchAll(FRAC)).map(m => [+m[1], +m[2]]);
+  const pc = Array.from(rest.matchAll(/(\d+(?:\.\d+)?)\s*%/g)).map(m => +m[1]);
+  const k = act.length;
+  if(!k || fr.length !== 4*k || pc.length < 2) return { code, err: 'its summary row could not be read (' + fr.length + ' figures for ' + k + ' component' + (k===1?'':'s') + '), so its waiver and hours are not used.' };
+  const comps = {};
+  act.forEach((c, i) => { comps[c] = { enrol: sumDate(enrol[SUM_COMPS.indexOf(c)]),
+    reg: fr[2*i], wav: fr[2*i+1], hReg: fr[2*k + 2*i], hWav: fr[2*k + 2*i + 1] }; });
+  return { code, comps, pctWaiver: pc[0], pctRegular: pc[1] };
+}
+// Returns {code: row}. A row that does not add up carries err and nothing else.
+function portalTotals(text){
+  const out = {}; let cur = null;
+  const close = () => { if(cur){ out[cur.code] = sumRead(cur.code, cur.enrol, cur.rest); cur = null; } };
+  String(text).split(/\r?\n/).forEach(raw => {
+    const line = raw.trim(); if(!line) return;
+    if(/^course code\b/i.test(line)){ close(); return; }
+    const m = line.match(SUM_HEAD);
+    if(m){ close(); cur = { code: m[1].toUpperCase(), enrol: [m[5], m[6], m[7]], rest: m[8] || '' }; }
+    else if(cur) cur.rest += ' ' + line;
+    else return;
+    if((cur.rest.match(/%/g) || []).length >= 2) close();
+  });
+  close();
+  return out;
+}
+
 function portalParse(text){
   const blocks = [], y0 = +CALENDAR.start.slice(0,4), m0 = +CALENDAR.start.slice(5,7);
   let dates = [];
   String(text).split(/\r?\n/).forEach(raw => {
     let line = raw.trim(); if(!line) return;
+    if(SUM_HEAD.test(line)) return;
     if(/^course code\b/i.test(line)){ dates = []; line = line.slice(11).trim(); if(!line) return; }
     const cells = Array.from(line.matchAll(DATE_CELL));
     if(cells.length && !line.replace(DATE_CELL, '').trim()){
@@ -1812,12 +1904,13 @@ function portalParse(text){
 }
 
 // Turns parsed blocks into what an apply would write. Reads S, writes nothing.
-function portalPlan(blocks){
+function portalPlan(blocks, totals){
+  totals = totals || {};
   const plan = { rows: [], marks: {}, cancels: [], adds: [], through: null };
   const addIds = new Set(), all = sessions();
   blocks.forEach(b => {
     const row = { head: b.code + ' ' + b.token, n: b.entries.length, err: b.err, att: 0, abs: 0, changed: 0,
-                  handset: 0, cancelled: [], added: [], unplaced: [], skipped: b.skipped, last: null };
+                  handset: 0, cancelled: [], added: [], unplaced: [], waived: [], portalHeld: null, enrol: null, skipped: b.skipped, last: null };
     plan.rows.push(row);
     if(b.err) return;
     const c = S.courses.find(x => b.code.split('/').some(k => k === x.code || x.code.split('/').indexOf(k) >= 0));
@@ -1850,8 +1943,21 @@ function portalPlan(blocks){
       addIds.add(id); row.added.push(e.date);
       plan.adds.push({ x:{code:c.code, date:e.date, start:tmpl.start, end:tmpl.end}, id, want });
     });
+    // Before the enrolment date the portal counts every class as attended. That
+    // is checked before "already cancelled", because an earlier paste, with no
+    // summary row, proposed exactly these classes as cancelled.
+    const t = totals[b.code], tc = t && t.comps && t.comps[compOf(b.token)], enrol = tc && tc.enrol;
+    if(tc){ row.enrol = enrol; row.portalHeld = tc.wav[1]; }
     Object.keys(byDate).forEach(d => byDate[d].forEach(s => {
-      if(used.has(s.id) || s.date >= last || markOf(s) === 'cancelled') return;
+      if(used.has(s.id)) return;
+      if(enrol && s.date < enrol){
+        // Not counted as set by hand: the usual way these got a mark is an
+        // earlier paste proposing them cancelled.
+        row.waived.push(s.date); plan.marks[s.id] = 'attended';
+        if(markOf(s) !== 'attended') row.changed++;
+        return;
+      }
+      if(s.date >= last || markOf(s) === 'cancelled') return;
       row.cancelled.push(s.date); plan.cancels.push(s.id);
       if(S.log[s.id]) row.handset++;
     }));
@@ -1894,41 +2000,80 @@ function portalRemaining(entries){
   }
   return rem;
 }
-function portalVerdict(code, att, held, rem){
+// The bar is judged per course on hours, the way the portal's TOT% is, so the
+// verdict lives on the course row and is priced per component: missing a
+// lecture costs 1.5h, a tutorial 1h. parts is [{comp, rem, hpc}], rem in classes.
+function portalVerdict(code, att, held, parts){
   const thr = thresholdOf(code), bar = Math.round(thr*100) + '%';
+  const remH = parts.reduce((a,p) => a + p.rem*p.hpc, 0);
   if(att >= thr*held - 1e-9){
-    const n = Math.max(0, Math.min(rem, Math.floor(att + rem - thr*(held + rem) + 1e-9)));
-    return n ? 'can miss <b>' + n + '</b> more at ' + bar : 'no leave left at ' + bar;
+    const L = Math.max(0, Math.min(remH, att + remH - thr*(held + remH)));
+    const opts = leaveOptions(L, parts.slice().sort((a,z) => z.hpc - a.hpc));
+    return opts.length ? 'can miss <b>' + opts.join('</b> or <b>') + '</b> at ' + bar : 'no leave left at ' + bar;
   }
-  const k = Math.ceil((thr*held - att)/(1 - thr) - 1e-9);
-  return k <= rem ? 'under ' + bar + ': attend the next <b>' + k + '</b> in a row' : '<span class="est">under ' + bar + ', cannot be recovered</span>';
+  const need = (thr*held - att)/(1 - thr);
+  return need <= remH + 1e-9 ? 'under ' + bar + ': attend the next <b>' + hUp(need) + 'h</b> of class in a row'
+                             : '<span class="est">under ' + bar + ', cannot be recovered</span>';
 }
-function portalSummary(blocks){
-  const rows = [], byCode = {};
+function portalSummary(blocks, totals){
+  totals = totals || {};
+  const byCode = {}, order = [], notes = [], all = [];
   blocks.forEach(b => {
     if(b.err || !b.entries.length) return;
+    const comp = compOf(b.token), t = totals[b.code], tc = t && t.comps && t.comps[comp];
     const att = b.entries.filter(e => e.mark === 'P').length, held = b.entries.length;
     const last = b.entries.reduce((a,e) => e.date > a ? e.date : a, '');
-    const r = { label: b.code + ' ' + b.token, code: b.code, att, held, rem: portalRemaining(b.entries), last };
-    rows.push(r); (byCode[b.code] = byCode[b.code] || []).push(r);
+    // Hours per class from the portal's own hours when the summary row is there:
+    // a 115-minute lecture is 2h each, not the 1.5h a guess would give.
+    const hpc = tc && tc.reg[1] ? tc.hReg[1]/tc.reg[1] : (PORTAL_HOURS[comp] || 1);
+    const r = { label: b.code + ' ' + b.token, code: b.code, comp, att, held, rem: portalRemaining(b.entries), last, hpc, known: !!tc };
+    if(!byCode[b.code]){ byCode[b.code] = []; order.push(b.code); }
+    byCode[b.code].push(r); all.push(r);
+    if(tc && held !== tc.reg[1] && held !== tc.wav[1])
+      notes.push(r.label + ': the daily table lists ' + held + ' classes, the summary counts ' + tc.reg[1] + '. The course row uses the summary, the figure the portal judges.');
   });
-  if(!rows.length) return '';
-  Object.keys(byCode).forEach(k => {
-    const g = byCode[k]; if(g.length < 2) return;
-    const t = { label: k + ' all, if pooled', code: k, att: 0, held: 0, rem: 0, pooled: true };
-    g.forEach(r => { t.att += r.att; t.held += r.held; t.rem += r.rem; });
-    rows.splice(rows.indexOf(g[g.length-1]) + 1, 0, t);
+  if(!order.length) return '';
+  let guessed = false;
+  const rows = order.map(code => {
+    const g = byCode[code], t = totals[code] && !totals[code].err ? totals[code] : null;
+    let att = 0, held = 0;
+    if(t) Object.keys(t.comps).forEach(k => { att += t.comps[k].hWav[0]; held += t.comps[k].hWav[1]; });
+    else g.forEach(r => { att += r.att*r.hpc; held += r.held*r.hpc; });
+    // One component without a summary row: the hours are a guess, but every
+    // class costs the same guess, so the percentage and the class counts are exact.
+    const est = !t && g.length > 1, hoursEst = !t;
+    if(g.some(r => !r.known)) guessed = true;
+    if(t){
+      const w = Object.keys(t.comps).reduce((a,k) => a + t.comps[k].wav[1] - t.comps[k].reg[1], 0);
+      if(w > 0){
+        const reg = Object.keys(t.comps).reduce((a,k) => [a[0] + t.comps[k].hReg[0], a[1] + t.comps[k].hReg[1]], [0,0]);
+        const en = Object.keys(t.comps).map(k => t.comps[k].enrol).filter(Boolean).sort()[0];
+        notes.push(code + ': the portal counts ' + w + ' class' + (w===1?'':'es') + ' before you enrolled' + (en ? ' on ' + prettyDate(en) : '') + ' as attended, its waiver. Without it you are at ' + pctText(reg[0]/reg[1]) + '.');
+      }
+    }
+    const parts = g.map(r => ({comp: r.comp, rem: r.rem, hpc: r.hpc}));
+    const remH = parts.reduce((a,p) => a + p.rem*p.hpc, 0);
+    const tag = est ? ' <span class="est">est.</span>' : '';
+    let h = '<tr><td style="white-space:nowrap"><b>' + esc(code) + '</b></td><td class="num">' + h1(att) + ' / ' + h1(held) + 'h' + (hoursEst ? ' <span class="est">est.</span>' : '') + '</td>'
+      + '<td class="num"><b>' + pctText(held ? att/held : 0) + '</b>' + tag + '</td><td class="num">' + h1(remH) + 'h</td>'
+      + '<td style="min-width:26ch">' + portalVerdict(code, att, held, parts) + '</td></tr>';
+    g.forEach(r => { h += '<tr class="muted"><td style="white-space:nowrap;padding-left:2ch">' + esc(r.label) + '</td><td class="num">' + r.att + ' / ' + r.held + '</td>'
+      + '<td class="num">' + pctText(r.att/r.held) + '</td><td class="num">' + r.rem + ' ' + compWord(r.comp, r.rem) + '</td><td>' + h1(r.hpc) + 'h each' + (r.known ? '' : ' <span class="est">est.</span>') + '</td></tr>'; });
+    return h;
   });
-  const ended = rows.filter(r => r.last && portalEnded(r.last));
-  const old = rows.filter(r => r.last && !portalEnded(r.last) && r.last < addDays(today(), -PORTAL_QUIET_DAYS));
-  return '<div class="tablewrap" style="margin-top:12px"><table><thead><tr><th>Class</th><th class="num">Attended</th><th class="num">Percent</th>'
+  const ended = all.filter(r => r.last && portalEnded(r.last));
+  const old = all.filter(r => r.last && !portalEnded(r.last) && r.last < addDays(today(), -PORTAL_QUIET_DAYS));
+  return '<div class="tablewrap" style="margin-top:12px"><table><thead><tr><th>Course</th><th class="num">Attended</th><th class="num">Percent</th>'
     + '<th class="num">To come <span class="est">est.</span></th><th>Verdict <span class="est">est.</span></th></tr></thead><tbody>'
-    + rows.map(r => '<tr' + (r.pooled ? ' class="muted"' : '') + '><td style="white-space:nowrap">' + esc(r.label) + '</td><td class="num">' + r.att + ' / ' + r.held + '</td>'
-      + '<td class="num">' + pctText(r.att/r.held) + '</td><td class="num">' + r.rem + '</td><td style="min-width:26ch">' + portalVerdict(r.code, r.att, r.held, r.rem) + '</td></tr>').join('')
-    + '</tbody></table></div>'
-    + '<p class="tiny muted" style="margin:8px 0 0">Attended, held and percent are the portal\'s own count. <b>To come</b> is not on the portal: it assumes each class keeps meeting on its usual weekdays until ' + esc(prettyDate(CALENDAR.end)) + ', minus the calendar\'s off days. Leave counts classes, not hours.'
+    + rows.join('') + '</tbody></table></div>'
+    + '<p class="tiny muted" style="margin:8px 0 0">The bold row is the course, counted in hours as the portal\'s TOT% is: '
+    + (Object.keys(totals).some(k => !totals[k].err) ? 'where you pasted the summary table, its attended and held hours are the portal\'s own, waiver included. ' : '')
+    + 'The rows under it are each component\'s classes from the daily table. <b>To come</b> is not on the portal: it assumes each class keeps meeting on its usual weekdays until ' + esc(prettyDate(CALENDAR.end)) + ', minus the calendar\'s off days.'
+    + (guessed ? ' <span class="est">A component with no summary row is priced at the usual length, ' + h1(PORTAL_HOURS.LEC) + 'h a lecture and ' + h1(PORTAL_HOURS.TUT) + 'h a tutorial. Paste the summary table too for the portal\'s exact hours and its waiver.</span>' : '')
     + (old.length ? ' <span class="est">' + esc(old.map(r => r.label).join(', ')) + ' last met more than two weeks ago; if that class has ended, nothing is still to come.</span>' : '')
-    + (ended.length ? ' <span class="est">' + esc(ended.map(r => r.label).join(', ')) + ' stopped by the end of the first half, so it is read as finished and nothing is projected.</span>' : '') + '</p>';
+    + (ended.length ? ' <span class="est">' + esc(ended.map(r => r.label).join(', ')) + ' stopped by the end of the first half, so it is read as finished and nothing is projected.</span>' : '') + '</p>'
+    + notes.map(n => '<p class="tiny" style="margin:6px 0 0">' + esc(n) + '</p>').join('')
+    + Object.keys(totals).filter(k => totals[k].err).map(k => '<p class="tiny est" style="margin:6px 0 0">' + esc(k + ': ' + totals[k].err) + '</p>').join('');
 }
 
 function portalCard(){
@@ -1946,16 +2091,17 @@ function portalShow(){
   const text = $('#pt-text').value.trim();
   PORTAL = null;
   if(!text){ out.innerHTML = ''; return; }
-  const blocks = portalParse(text);
-  if(!blocks.length){ out.innerHTML = '<div class="msg err" role="status">No attendance rows found. Copy from the "Course Code" line down to the last P/A row.</div>'; return; }
-  const sum = portalSummary(blocks);
+  const blocks = portalParse(text), totals = portalTotals(text);
+  if(!blocks.length){ out.innerHTML = '<div class="msg err" role="status">No attendance rows found. Copy the daily table, from the "Course Code" line down to the last P/A row'
+    + (Object.keys(totals).length ? '. The summary table alone has no dates, so paste the daily table under it.' : '.') + '</div>'; return; }
+  const sum = portalSummary(blocks, totals);
   if(!S.courses.length){
     out.innerHTML = (sum || '<div class="msg err" role="status">No block could be read.</div>')
       + blocks.filter(b => b.err).map(b => '<p class="tiny est" style="margin:6px 0 0">' + esc(b.code + ' ' + b.token + ': ' + b.err) + '</p>').join('')
       + '<p class="tiny muted" style="margin:10px 0 0">Nothing is saved. Load a timetable from Bob in Settings to log these marks class by class.</p>';
     return;
   }
-  const p = portalPlan(blocks), good = p.rows.filter(r => !r.err);
+  const p = portalPlan(blocks, totals), good = p.rows.filter(r => !r.err);
   const changed = good.reduce((a,r) => a + r.changed, 0), handset = good.reduce((a,r) => a + r.handset, 0);
   // reviewedThrough is one date for every course, so a course the paste does not
   // cover must hold it back, or its classes would lose their unchecked warning.
@@ -1972,6 +2118,9 @@ function portalShow(){
     if(r.err){ h += '<p class="tiny est" style="margin:4px 0 0">' + esc(r.err) + ' Skipped.</p></div>'; return; }
     h += '<p class="tiny" style="margin:4px 0 0">' + r.att + ' attended, ' + r.abs + ' missed. '
       + (r.changed ? '<b>' + r.changed + '</b> change here' + (r.handset ? ' (' + r.handset + ' set by hand are overwritten)' : '') + '.' : 'Already matches.');
+    if(r.waived.length) h += '<br>Before you enrolled on ' + esc(prettyDate(r.enrol)) + ': ' + r.waived.length + ' class' + (r.waived.length===1?'':'es') + ' counted as attended, as the portal\'s waiver does.';
+    if(r.portalHeld != null && r.n + r.waived.length !== r.portalHeld) h += '<br><span class="est">The portal\'s summary counts ' + r.portalHeld + ' held with its waiver; this paste gives ' + (r.n + r.waived.length)
+      + '. Its two tables disagree, so this course will not match its TOT% exactly.</span>';
     if(r.cancelled.length) h += '<br>Not on the portal, proposed cancelled: ' + esc(dateList(r.cancelled)) + '.';
     if(r.added.length) h += '<br>Not on the timetable, proposed make-up: ' + esc(dateList(r.added)) + '.';
     if(r.unplaced.length) h += '<br><span class="est">Cannot place: ' + esc(dateList(r.unplaced)) + ' (outside the term, or no meeting time to copy).</span>';
@@ -2675,7 +2824,7 @@ if('serviceWorker' in navigator && location.protocol.indexOf('http') === 0)
 // Exposed for the verification harness, not for the page. Everything the UI
 // does goes through a real click; these are handles onto the maths. setRounding
 // is the one console command meant for people: Atten.setRounding('best').
-window.Atten = { portalParse, portalPlan, CALENDAR, PALETTES, sessions, stats, stateLine, contactHours, diffAgainst, countFrom, excluded, nextSession, whenLabel,
+window.Atten = { portalParse, portalPlan, portalTotals, portalSummary, CALENDAR, PALETTES, sessions, stats, stateLine, contactHours, diffAgainst, countFrom, excluded, nextSession, whenLabel,
                  judgeDays, breaks, planSet, verdict, parseOfficial, uncheckedCount, pctText, setRounding,
                  state: () => S, render, save, blank };
 })();
